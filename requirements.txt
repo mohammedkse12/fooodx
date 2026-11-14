@@ -6,3 +6,4 @@ python-dotenv
 werkzeug
 psycopg2-binary
 email-validator
+sqlalchemy<2.1
