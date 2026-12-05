@@ -6,3 +6,5 @@
 database
 instance
 logs
+backups
+foodx_backup.sql
