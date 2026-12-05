@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: foodx_db
+      POSTGRES_USER: mohammed
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-foodx_pass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # لاستعادة نسخة احتياطية عند أول تشغيل، ضع الملف بجانب هذا الملف وأزل # من السطر التالي:
+      - ./foodx_backup.sql:/docker-entrypoint-initdb.d/backup.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mohammed -d foodx_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    image: foodx-app
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "5000:5000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      USE_POSTGRES: "1"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: foodx_db
+      DB_USER: mohammed
+      DB_PASSWORD: ${DB_PASSWORD:-foodx_pass}
+
+volumes:
+  pgdata:
