@@ -13,7 +13,7 @@ class Config:
     DB_PORT = os.getenv("DB_PORT", "5432")
     DB_NAME = os.getenv("DB_NAME", "foodx_db")
     DB_USER = os.getenv("DB_USER", "mohammed")
-    DB_PASSWORD = os.getenv("DB_PASSWORD", "077366")
+    DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 
     use_postgres = os.getenv("USE_POSTGRES", "0") == "1"
     DB_SCHEMA = os.getenv("DB_SCHEMA", "public")
