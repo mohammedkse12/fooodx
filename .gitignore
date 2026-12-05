@@ -8,4 +8,5 @@ instance/
 *.db
 backups/
 logs/
+foodx_backup.sql
 
