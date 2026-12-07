@@ -34,14 +34,14 @@ class User(BaseModel):
 
     __table_args__ = (
         db.CheckConstraint(
-            "role IN ('Admin', 'retailer', 'Manufacturer')",
+            "role IN ('Admin', 'merchant', 'Manufacturer')",
             name="users_role_check",
         ),
     )
 
     admin = db.relationship("Admin", back_populates="user", uselist=False, cascade="all, delete-orphan")
     manufacturer = db.relationship("Manufacturer", back_populates="user", uselist=False, cascade="all, delete-orphan")
-    retailer = db.relationship("Retailer", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    merchant = db.relationship("Merchant", back_populates="user", uselist=False, cascade="all, delete-orphan")
     wallet = db.relationship("Wallet", back_populates="user", uselist=False, cascade="all, delete-orphan")
     notifications = db.relationship("Notification", back_populates="user", cascade="all, delete-orphan")
 
@@ -49,12 +49,10 @@ class User(BaseModel):
 class Admin(BaseModel):
     __tablename__ = "admins"
 
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(
+    id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
+        primary_key=True,
     )
 
     user = db.relationship("User", back_populates="admin")
@@ -63,12 +61,10 @@ class Admin(BaseModel):
 class Manufacturer(BaseModel):
     __tablename__ = "manufacturers"
 
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(
+    id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
+        primary_key=True,
     )
     commercial_register = db.Column(db.String(100))
     address = db.Column(db.String(200), nullable=False)
@@ -78,30 +74,23 @@ class Manufacturer(BaseModel):
     user = db.relationship("User", back_populates="manufacturer")
     products = db.relationship("Product", back_populates="manufacturer", cascade="all, delete-orphan")
     orders = db.relationship("Order", back_populates="manufacturer")
-    warehouses = db.relationship(
-        "ManufacturerWarehouse",
-        back_populates="manufacturer",
-        cascade="all, delete-orphan",
-    )
 
 
-class Retailer(BaseModel):
-    __tablename__ = "retailers"
+class Merchant(BaseModel):
+    __tablename__ = "merchants"
 
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(
+    id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
+        primary_key=True,
     )
     commercial_register = db.Column(db.String(100))
     shipping_address = db.Column(db.Text, nullable=False)
     nationa_num = db.Column(db.Integer, unique=True)
 
-    user = db.relationship("User", back_populates="retailer")
-    orders = db.relationship("Order", back_populates="retailer")
-    reviews = db.relationship("ProductReview", back_populates="retailer", cascade="all, delete-orphan")
+    user = db.relationship("User", back_populates="merchant")
+    orders = db.relationship("Order", back_populates="merchant")
+    reviews = db.relationship("ProductReview", back_populates="merchant", cascade="all, delete-orphan")
 
 
 class Category(BaseModel):
@@ -146,20 +135,44 @@ class Product(BaseModel):
     category = db.relationship("Category", back_populates="products")
     order_items = db.relationship("OrderItem", back_populates="product")
     reviews = db.relationship("ProductReview", back_populates="product", cascade="all, delete-orphan")
-    warehouse_products = db.relationship(
-        "WarehouseProduct",
+    images = db.relationship(
+        "ProductImage",
         back_populates="product",
         cascade="all, delete-orphan",
+        order_by="ProductImage.sort_order",
     )
+
+
+class ProductImage(BaseModel):
+    __tablename__ = "product_images"
+
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    image_url = db.Column(db.String(500), nullable=False)
+    alt_text = db.Column(db.String(255))
+    sort_order = db.Column(db.Integer, nullable=False, server_default=db.text("0"))
+    is_primary = db.Column(db.Boolean, nullable=False, server_default=db.text("false"))
+    created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
+
+    __table_args__ = (
+        db.CheckConstraint("sort_order >= 0", name="product_images_sort_order_check"),
+        db.Index("product_images_product_id_idx", "product_id"),
+    )
+
+    product = db.relationship("Product", back_populates="images")
 
 
 class Order(BaseModel):
     __tablename__ = "orders"
 
     id = db.Column(db.Integer, primary_key=True)
-    retail_id = db.Column(
+    merchant_id = db.Column(
         db.Integer,
-        db.ForeignKey("retailers.id"),
+        db.ForeignKey("merchants.id"),
         nullable=False,
     )
     manufacturer_id = db.Column(
@@ -185,11 +198,11 @@ class Order(BaseModel):
         ),
     )
 
-    retailer = db.relationship("Retailer", back_populates="orders")
+    merchant = db.relationship("Merchant", back_populates="orders")
     manufacturer = db.relationship("Manufacturer", back_populates="orders")
     items = db.relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
     returns = db.relationship("Return", back_populates="order", cascade="all, delete-orphan")
-    shipments = db.relationship("Shipment", back_populates="order", cascade="all, delete-orphan")
+
     transactions = db.relationship("Transaction", back_populates="order")
 
 
@@ -232,9 +245,9 @@ class ProductReview(BaseModel):
         db.ForeignKey("products.id", ondelete="CASCADE"),
         nullable=False,
     )
-    retail_id = db.Column(
+    merchant_id = db.Column(
         db.Integer,
-        db.ForeignKey("retailers.id", ondelete="CASCADE"),
+        db.ForeignKey("merchants.id", ondelete="CASCADE"),
         nullable=False,
     )
     rating = db.Column(db.Integer)
@@ -243,11 +256,11 @@ class ProductReview(BaseModel):
 
     __table_args__ = (
         db.CheckConstraint("rating >= 1 AND rating <= 5", name="product_reviews_rating_check"),
-        db.UniqueConstraint("product_id", "retail_id", name="product_reviews_product_id_retail_id_key"),
+        db.UniqueConstraint("product_id", "merchant_id", name="product_reviews_product_id_merchant_id_key"),
     )
 
     product = db.relationship("Product", back_populates="reviews")
-    retailer = db.relationship("Retailer", back_populates="reviews")
+    merchant = db.relationship("Merchant", back_populates="reviews")
 
 
 class Return(BaseModel):
@@ -364,120 +377,6 @@ class Transaction(BaseModel):
     return_record = db.relationship("Return", back_populates="transactions")
 
 
-class DeliveryMethod(BaseModel):
-    __tablename__ = "delivery_methods"
-
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False, unique=True)
-
-    shipments = db.relationship("Shipment", back_populates="delivery_method")
-
-
-class ManufacturerWarehouse(BaseModel):
-    __tablename__ = "manufacturer_warehouses"
-
-    id = db.Column(db.Integer, primary_key=True)
-    manufacturer_id = db.Column(
-        db.Integer,
-        db.ForeignKey("manufacturers.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    name = db.Column(db.String(150), nullable=False)
-    address = db.Column(db.String(200), nullable=False)
-
-    manufacturer = db.relationship("Manufacturer", back_populates="warehouses")
-    shipments = db.relationship("Shipment", back_populates="origin_warehouse")
-    warehouse_products = db.relationship(
-        "WarehouseProduct",
-        back_populates="warehouse",
-        cascade="all, delete-orphan",
-    )
-
-
-class WarehouseProduct(BaseModel):
-    __tablename__ = "warehouse_products"
-
-    id = db.Column(db.Integer, primary_key=True)
-    warehouse_id = db.Column(
-        db.Integer,
-        db.ForeignKey("manufacturer_warehouses.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    product_id = db.Column(
-        db.Integer,
-        db.ForeignKey("products.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    quantity = db.Column(db.Integer, nullable=False, server_default=db.text("0"))
-
-    __table_args__ = (
-        db.CheckConstraint("quantity >= 0", name="warehouse_products_quantity_check"),
-        db.UniqueConstraint(
-            "warehouse_id",
-            "product_id",
-            name="warehouse_products_warehouse_id_product_id_key",
-        ),
-    )
-
-    warehouse = db.relationship("ManufacturerWarehouse", back_populates="warehouse_products")
-    product = db.relationship("Product", back_populates="warehouse_products")
-
-
-class Shipment(BaseModel):
-    __tablename__ = "shipments"
-
-    id = db.Column(db.Integer, primary_key=True)
-    order_id = db.Column(
-        db.Integer,
-        db.ForeignKey("orders.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    delivery_method_id = db.Column(
-        db.Integer,
-        db.ForeignKey("delivery_methods.id", ondelete="SET NULL"),
-    )
-    origin_warehouse_id = db.Column(
-        db.Integer,
-        db.ForeignKey("manufacturer_warehouses.id", ondelete="SET NULL"),
-    )
-    tracking_number = db.Column(db.String(100), unique=True)
-    fulfillment_status = db.Column(db.String(50), nullable=False, server_default=db.text("'Processing'"))
-    updated_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
-
-    __table_args__ = (
-        db.CheckConstraint(
-            "fulfillment_status IN ('Processing', 'Shipped', 'Delivered', 'Cancelled')",
-            name="shipments_fulfillment_status_check",
-        ),
-    )
-
-    order = db.relationship("Order", back_populates="shipments")
-    delivery_method = db.relationship("DeliveryMethod", back_populates="shipments")
-    origin_warehouse = db.relationship("ManufacturerWarehouse", back_populates="shipments")
-    logistics = db.relationship(
-        "LogisticsDetail",
-        back_populates="shipment",
-        uselist=False,
-        cascade="all, delete-orphan",
-    )
-
-
-class LogisticsDetail(BaseModel):
-    __tablename__ = "logistics_details"
-
-    shipment_id = db.Column(
-        db.Integer,
-        db.ForeignKey("shipments.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    vehicle_number = db.Column(db.String(255))
-    driver_name = db.Column(db.String(255))
-    driver_phone = db.Column(db.String(50))
-    updated_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
-
-    shipment = db.relationship("Shipment", back_populates="logistics")
-
-
 class Notification(BaseModel):
     __tablename__ = "notifications"
 
@@ -499,22 +398,18 @@ class Notification(BaseModel):
 __all__ = [
     "Admin",
     "Category",
-    "DeliveryMethod",
-    "LogisticsDetail",
     "Manufacturer",
-    "ManufacturerWarehouse",
+    "Merchant",
     "Notification",
     "Order",
     "OrderItem",
     "Product",
+    "ProductImage",
     "ProductReview",
-    "Retailer",
     "Return",
     "ReturnItem",
     "SchemaMigration",
-    "Shipment",
     "Transaction",
     "User",
     "Wallet",
-    "WarehouseProduct",
 ]

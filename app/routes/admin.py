@@ -1,6 +1,6 @@
 """Admin blueprint.
 
-Reserved for the admin API (admins, categories, delivery methods, ...).
+Reserved for the admin API (admins, categories, ...).
 """
 from flask import Blueprint
 

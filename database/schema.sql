@@ -1,6 +1,6 @@
 -- ============================================================
 --  FoodX - complete database schema
---  Generated from the live PostgreSQL 17.9 database on 2026-11-14
+--  Generated from the live PostgreSQL 17.9 database on 2026-12-07
 --
 --  Usage (must be run by a superuser, e.g. postgres, because it
 --  creates a database):
@@ -9,7 +9,7 @@
 --  Creates:
 --      * database "foodx_db", owned by role "mohammed"
 --      * the public schema
---      * 20 tables, 18 sequences, primary keys, unique keys,
+--      * 16 tables, 12 sequences, primary keys, unique keys,
 --        foreign keys and check constraints
 --      * all objects are created as "mohammed", so the app can
 --        read/write them with its normal credentials
@@ -29,6 +29,7 @@ CREATE DATABASE foodx_db OWNER mohammed;
 
 -- Create every object as the application role, not as postgres.
 SET ROLE mohammed;
+
 --
 -- PostgreSQL database dump
 --
@@ -53,7 +54,14 @@ SET row_security = off;
 -- Name: public; Type: SCHEMA; Schema: -; Owner: -
 --
 
-CREATE SCHEMA IF NOT EXISTS public;
+-- *not* creating schema, since initdb creates it
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS '';
 
 
 SET default_tablespace = '';
@@ -65,29 +73,8 @@ SET default_table_access_method = heap;
 --
 
 CREATE TABLE public.admins (
-    id integer NOT NULL,
-    user_id integer NOT NULL
+    id integer NOT NULL
 );
-
-
---
--- Name: admins_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.admins_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: admins_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.admins_id_seq OWNED BY public.admins.id;
 
 
 --
@@ -122,87 +109,11 @@ ALTER SEQUENCE public.categories_id_seq OWNED BY public.categories.id;
 
 
 --
--- Name: delivery_methods; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.delivery_methods (
-    id integer NOT NULL,
-    name character varying(100) NOT NULL
-);
-
-
---
--- Name: delivery_methods_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.delivery_methods_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: delivery_methods_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.delivery_methods_id_seq OWNED BY public.delivery_methods.id;
-
-
---
--- Name: logistics_details; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.logistics_details (
-    shipment_id integer NOT NULL,
-    vehicle_number character varying(255),
-    driver_name character varying(255),
-    driver_phone character varying(50),
-    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
-);
-
-
---
--- Name: manufacturer_warehouses; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.manufacturer_warehouses (
-    id integer NOT NULL,
-    manufacturer_id integer NOT NULL,
-    name character varying(150) NOT NULL,
-    address character varying(200) NOT NULL
-);
-
-
---
--- Name: manufacturer_warehouses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.manufacturer_warehouses_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: manufacturer_warehouses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.manufacturer_warehouses_id_seq OWNED BY public.manufacturer_warehouses.id;
-
-
---
 -- Name: manufacturers; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.manufacturers (
     id integer NOT NULL,
-    user_id integer NOT NULL,
     commercial_register character varying(100),
     address character varying(200) NOT NULL,
     have_cars boolean DEFAULT false,
@@ -211,23 +122,15 @@ CREATE TABLE public.manufacturers (
 
 
 --
--- Name: manufacturers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: merchants; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE SEQUENCE public.manufacturers_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: manufacturers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.manufacturers_id_seq OWNED BY public.manufacturers.id;
+CREATE TABLE public.merchants (
+    id integer NOT NULL,
+    commercial_register character varying(100),
+    shipping_address text NOT NULL,
+    nationa_num integer
+);
 
 
 --
@@ -306,7 +209,7 @@ ALTER SEQUENCE public.order_items_id_seq OWNED BY public.order_items.id;
 
 CREATE TABLE public.orders (
     id integer NOT NULL,
-    retail_id integer NOT NULL,
+    merchant_id integer NOT NULL,
     manufacturer_id integer NOT NULL,
     total_amount numeric(12,2) NOT NULL,
     order_date timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
@@ -340,13 +243,49 @@ ALTER SEQUENCE public.orders_id_seq OWNED BY public.orders.id;
 
 
 --
+-- Name: product_images; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.product_images (
+    id integer NOT NULL,
+    product_id integer NOT NULL,
+    image_url character varying(500) NOT NULL,
+    alt_text character varying(255),
+    sort_order integer DEFAULT 0 NOT NULL,
+    is_primary boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now(),
+    CONSTRAINT product_images_sort_order_check CHECK ((sort_order >= 0))
+);
+
+
+--
+-- Name: product_images_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.product_images_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: product_images_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.product_images_id_seq OWNED BY public.product_images.id;
+
+
+--
 -- Name: product_reviews; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.product_reviews (
     id integer NOT NULL,
     product_id integer NOT NULL,
-    retail_id integer NOT NULL,
+    merchant_id integer NOT NULL,
     rating integer,
     comment text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
@@ -411,39 +350,6 @@ CREATE SEQUENCE public.products_id_seq
 --
 
 ALTER SEQUENCE public.products_id_seq OWNED BY public.products.id;
-
-
---
--- Name: retailers; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.retailers (
-    id integer NOT NULL,
-    user_id integer NOT NULL,
-    commercial_register character varying(100),
-    shipping_address text NOT NULL,
-    nationa_num integer
-);
-
-
---
--- Name: retailers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.retailers_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: retailers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.retailers_id_seq OWNED BY public.retailers.id;
 
 
 --
@@ -524,42 +430,6 @@ CREATE TABLE public.schema_migrations (
 
 
 --
--- Name: shipments; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.shipments (
-    id integer NOT NULL,
-    order_id integer NOT NULL,
-    delivery_method_id integer,
-    origin_warehouse_id integer,
-    tracking_number character varying(100),
-    fulfillment_status character varying(50) DEFAULT 'Processing'::character varying NOT NULL,
-    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT shipments_fulfillment_status_check CHECK (((fulfillment_status)::text = ANY ((ARRAY['Processing'::character varying, 'Shipped'::character varying, 'Delivered'::character varying, 'Cancelled'::character varying])::text[])))
-);
-
-
---
--- Name: shipments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.shipments_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: shipments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.shipments_id_seq OWNED BY public.shipments.id;
-
-
---
 -- Name: transactions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -613,7 +483,7 @@ CREATE TABLE public.users (
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
     username character varying(30),
     phone character varying(20),
-    CONSTRAINT users_role_check CHECK (((role)::text = ANY ((ARRAY['Admin'::character varying, 'retailer'::character varying, 'Manufacturer'::character varying])::text[])))
+    CONSTRAINT users_role_check CHECK (((role)::text = ANY ((ARRAY['Admin'::character varying, 'merchant'::character varying, 'Manufacturer'::character varying])::text[])))
 );
 
 
@@ -674,71 +544,10 @@ ALTER SEQUENCE public.wallets_id_seq OWNED BY public.wallets.id;
 
 
 --
--- Name: warehouse_products; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.warehouse_products (
-    id integer NOT NULL,
-    warehouse_id integer NOT NULL,
-    product_id integer NOT NULL,
-    quantity integer DEFAULT 0 NOT NULL,
-    CONSTRAINT warehouse_products_quantity_check CHECK ((quantity >= 0))
-);
-
-
---
--- Name: warehouse_products_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.warehouse_products_id_seq
-    AS integer
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: warehouse_products_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.warehouse_products_id_seq OWNED BY public.warehouse_products.id;
-
-
---
--- Name: admins id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.admins ALTER COLUMN id SET DEFAULT nextval('public.admins_id_seq'::regclass);
-
-
---
 -- Name: categories id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.categories ALTER COLUMN id SET DEFAULT nextval('public.categories_id_seq'::regclass);
-
-
---
--- Name: delivery_methods id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_methods ALTER COLUMN id SET DEFAULT nextval('public.delivery_methods_id_seq'::regclass);
-
-
---
--- Name: manufacturer_warehouses id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manufacturer_warehouses ALTER COLUMN id SET DEFAULT nextval('public.manufacturer_warehouses_id_seq'::regclass);
-
-
---
--- Name: manufacturers id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manufacturers ALTER COLUMN id SET DEFAULT nextval('public.manufacturers_id_seq'::regclass);
 
 
 --
@@ -763,6 +572,13 @@ ALTER TABLE ONLY public.orders ALTER COLUMN id SET DEFAULT nextval('public.order
 
 
 --
+-- Name: product_images id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_images ALTER COLUMN id SET DEFAULT nextval('public.product_images_id_seq'::regclass);
+
+
+--
 -- Name: product_reviews id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -777,13 +593,6 @@ ALTER TABLE ONLY public.products ALTER COLUMN id SET DEFAULT nextval('public.pro
 
 
 --
--- Name: retailers id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.retailers ALTER COLUMN id SET DEFAULT nextval('public.retailers_id_seq'::regclass);
-
-
---
 -- Name: return_items id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -795,13 +604,6 @@ ALTER TABLE ONLY public.return_items ALTER COLUMN id SET DEFAULT nextval('public
 --
 
 ALTER TABLE ONLY public.returns ALTER COLUMN id SET DEFAULT nextval('public.returns_id_seq'::regclass);
-
-
---
--- Name: shipments id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments ALTER COLUMN id SET DEFAULT nextval('public.shipments_id_seq'::regclass);
 
 
 --
@@ -826,26 +628,11 @@ ALTER TABLE ONLY public.wallets ALTER COLUMN id SET DEFAULT nextval('public.wall
 
 
 --
--- Name: warehouse_products id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.warehouse_products ALTER COLUMN id SET DEFAULT nextval('public.warehouse_products_id_seq'::regclass);
-
-
---
 -- Name: admins admins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.admins
     ADD CONSTRAINT admins_pkey PRIMARY KEY (id);
-
-
---
--- Name: admins admins_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.admins
-    ADD CONSTRAINT admins_user_id_key UNIQUE (user_id);
 
 
 --
@@ -865,38 +652,6 @@ ALTER TABLE ONLY public.categories
 
 
 --
--- Name: delivery_methods delivery_methods_name_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_methods
-    ADD CONSTRAINT delivery_methods_name_key UNIQUE (name);
-
-
---
--- Name: delivery_methods delivery_methods_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_methods
-    ADD CONSTRAINT delivery_methods_pkey PRIMARY KEY (id);
-
-
---
--- Name: logistics_details logistics_details_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.logistics_details
-    ADD CONSTRAINT logistics_details_pkey PRIMARY KEY (shipment_id);
-
-
---
--- Name: manufacturer_warehouses manufacturer_warehouses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manufacturer_warehouses
-    ADD CONSTRAINT manufacturer_warehouses_pkey PRIMARY KEY (id);
-
-
---
 -- Name: manufacturers manufacturers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -905,11 +660,19 @@ ALTER TABLE ONLY public.manufacturers
 
 
 --
--- Name: manufacturers manufacturers_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: merchants merchants_nationa_num_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.manufacturers
-    ADD CONSTRAINT manufacturers_user_id_key UNIQUE (user_id);
+ALTER TABLE ONLY public.merchants
+    ADD CONSTRAINT merchants_nationa_num_key UNIQUE (nationa_num);
+
+
+--
+-- Name: merchants merchants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merchants
+    ADD CONSTRAINT merchants_pkey PRIMARY KEY (id);
 
 
 --
@@ -937,6 +700,14 @@ ALTER TABLE ONLY public.orders
 
 
 --
+-- Name: product_images product_images_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_images
+    ADD CONSTRAINT product_images_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: product_reviews product_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -945,11 +716,11 @@ ALTER TABLE ONLY public.product_reviews
 
 
 --
--- Name: product_reviews product_reviews_product_id_retail_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: product_reviews product_reviews_product_id_merchant_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.product_reviews
-    ADD CONSTRAINT product_reviews_product_id_retail_id_key UNIQUE (product_id, retail_id);
+    ADD CONSTRAINT product_reviews_product_id_merchant_id_key UNIQUE (product_id, merchant_id);
 
 
 --
@@ -958,30 +729,6 @@ ALTER TABLE ONLY public.product_reviews
 
 ALTER TABLE ONLY public.products
     ADD CONSTRAINT products_pkey PRIMARY KEY (id);
-
-
---
--- Name: retailers retailers_nationa_num_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.retailers
-    ADD CONSTRAINT retailers_nationa_num_key UNIQUE (nationa_num);
-
-
---
--- Name: retailers retailers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.retailers
-    ADD CONSTRAINT retailers_pkey PRIMARY KEY (id);
-
-
---
--- Name: retailers retailers_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.retailers
-    ADD CONSTRAINT retailers_user_id_key UNIQUE (user_id);
 
 
 --
@@ -1006,22 +753,6 @@ ALTER TABLE ONLY public.returns
 
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
-
-
---
--- Name: shipments shipments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments
-    ADD CONSTRAINT shipments_pkey PRIMARY KEY (id);
-
-
---
--- Name: shipments shipments_tracking_number_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments
-    ADD CONSTRAINT shipments_tracking_number_key UNIQUE (tracking_number);
 
 
 --
@@ -1073,51 +804,34 @@ ALTER TABLE ONLY public.wallets
 
 
 --
--- Name: warehouse_products warehouse_products_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: product_images_product_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.warehouse_products
-    ADD CONSTRAINT warehouse_products_pkey PRIMARY KEY (id);
-
-
---
--- Name: warehouse_products warehouse_products_warehouse_id_product_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.warehouse_products
-    ADD CONSTRAINT warehouse_products_warehouse_id_product_id_key UNIQUE (warehouse_id, product_id);
+CREATE INDEX product_images_product_id_idx ON public.product_images USING btree (product_id);
 
 
 --
--- Name: admins admins_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: admins admins_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.admins
-    ADD CONSTRAINT admins_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+    ADD CONSTRAINT admins_id_fkey FOREIGN KEY (id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
--- Name: logistics_details logistics_details_shipment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.logistics_details
-    ADD CONSTRAINT logistics_details_shipment_id_fkey FOREIGN KEY (shipment_id) REFERENCES public.shipments(id) ON DELETE CASCADE;
-
-
---
--- Name: manufacturer_warehouses manufacturer_warehouses_manufacturer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manufacturer_warehouses
-    ADD CONSTRAINT manufacturer_warehouses_manufacturer_id_fkey FOREIGN KEY (manufacturer_id) REFERENCES public.manufacturers(id) ON DELETE CASCADE;
-
-
---
--- Name: manufacturers manufacturers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: manufacturers manufacturers_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.manufacturers
-    ADD CONSTRAINT manufacturers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+    ADD CONSTRAINT manufacturers_id_fkey FOREIGN KEY (id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: merchants merchants_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merchants
+    ADD CONSTRAINT merchants_id_fkey FOREIGN KEY (id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -1153,11 +867,27 @@ ALTER TABLE ONLY public.orders
 
 
 --
--- Name: orders orders_retail_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: orders orders_merchant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.orders
-    ADD CONSTRAINT orders_retail_id_fkey FOREIGN KEY (retail_id) REFERENCES public.retailers(id);
+    ADD CONSTRAINT orders_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES public.merchants(id);
+
+
+--
+-- Name: product_images product_images_product_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_images
+    ADD CONSTRAINT product_images_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE CASCADE;
+
+
+--
+-- Name: product_reviews product_reviews_merchant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_reviews
+    ADD CONSTRAINT product_reviews_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES public.merchants(id) ON DELETE CASCADE;
 
 
 --
@@ -1166,14 +896,6 @@ ALTER TABLE ONLY public.orders
 
 ALTER TABLE ONLY public.product_reviews
     ADD CONSTRAINT product_reviews_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE CASCADE;
-
-
---
--- Name: product_reviews product_reviews_retail_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.product_reviews
-    ADD CONSTRAINT product_reviews_retail_id_fkey FOREIGN KEY (retail_id) REFERENCES public.retailers(id) ON DELETE CASCADE;
 
 
 --
@@ -1190,14 +912,6 @@ ALTER TABLE ONLY public.products
 
 ALTER TABLE ONLY public.products
     ADD CONSTRAINT products_manufacturer_id_fkey FOREIGN KEY (manufacturer_id) REFERENCES public.manufacturers(id) ON DELETE CASCADE;
-
-
---
--- Name: retailers retailers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.retailers
-    ADD CONSTRAINT retailers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -1222,30 +936,6 @@ ALTER TABLE ONLY public.return_items
 
 ALTER TABLE ONLY public.returns
     ADD CONSTRAINT returns_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE CASCADE;
-
-
---
--- Name: shipments shipments_delivery_method_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments
-    ADD CONSTRAINT shipments_delivery_method_id_fkey FOREIGN KEY (delivery_method_id) REFERENCES public.delivery_methods(id) ON DELETE SET NULL;
-
-
---
--- Name: shipments shipments_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments
-    ADD CONSTRAINT shipments_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE CASCADE;
-
-
---
--- Name: shipments shipments_origin_warehouse_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.shipments
-    ADD CONSTRAINT shipments_origin_warehouse_id_fkey FOREIGN KEY (origin_warehouse_id) REFERENCES public.manufacturer_warehouses(id) ON DELETE SET NULL;
 
 
 --
@@ -1281,33 +971,5 @@ ALTER TABLE ONLY public.wallets
 
 
 --
--- Name: warehouse_products warehouse_products_product_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.warehouse_products
-    ADD CONSTRAINT warehouse_products_product_id_fkey FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE CASCADE;
-
-
---
--- Name: warehouse_products warehouse_products_warehouse_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.warehouse_products
-    ADD CONSTRAINT warehouse_products_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES public.manufacturer_warehouses(id) ON DELETE CASCADE;
-
-
---
 -- PostgreSQL database dump complete
 --
-
--- ------------------------------------------------------------
--- Mark the app's startup migrations as already applied, since
--- this file contains their end result.
--- ------------------------------------------------------------
-INSERT INTO public.schema_migrations (version) VALUES ('v1'), ('v2');
-
-RESET ROLE;
-
--- ============================================================
---  End of FoodX schema
--- ============================================================

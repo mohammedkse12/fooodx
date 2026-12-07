@@ -4,6 +4,7 @@ import time
 
 from flask import (
     Blueprint,
+    current_app,
     flash,
     jsonify,
     redirect,
@@ -11,6 +12,14 @@ from flask import (
     request,
     session,
     url_for,
+)
+from flask_jwt_extended import (
+    create_access_token,
+    create_refresh_token,
+    get_jwt_identity,
+    jwt_required,
+    set_access_cookies,
+    unset_jwt_cookies,
 )
 from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -113,7 +122,7 @@ def login():
     return render_template("login.html", form=form)
 
 
-@bp.route("/api/login", methods=["POST", "GET"])
+@bp.route("/api/login", methods=["POST"])
 def api_login():
     ip = _get_client_ip()
 
@@ -132,15 +141,36 @@ def api_login():
     if not data:
         data = dict(request.form)
 
-    user_id = data.get("user_id") if isinstance(data, dict) else None
+    identifier = data.get("user_id") if isinstance(data, dict) else None
     password = data.get("password") if isinstance(data, dict) else None
 
     sql = text("SELECT id, username, email, password, role FROM users WHERE username = :uid OR email = :uid;")
-    result = db.session.execute(sql, {"uid": user_id}).fetchone()
+    result = db.session.execute(sql, {"uid": identifier}).fetchone()
 
     if result and check_password_hash(result[3], password):
         _reset_failed_attempts(ip)
-        return jsonify({"ok": True, "message": "login successful", "user": {"id": user_id}}), 200
+        db_user_id, username, email, _password_hash, role = result
+        claims = {"username": username, "role": role}
+        access_token = create_access_token(
+            identity=str(db_user_id),
+            additional_claims=claims,
+        )
+        refresh_token = create_refresh_token(identity=str(db_user_id))
+        expires_in = int(current_app.config["JWT_ACCESS_TOKEN_EXPIRES"].total_seconds())
+        return jsonify({
+            "ok": True,
+            "message": "login successful",
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+            "expires_in": expires_in,
+            "user": {
+                "id": db_user_id,
+                "username": username,
+                "email": email,
+                "role": role,
+            },
+        }), 200
 
     _record_failed_attempt(ip)
     remaining = MAX_FAILED_ATTEMPTS - FAILED_LOGIN_ATTEMPTS.get(ip, {}).get("count", 0)
@@ -149,6 +179,68 @@ def api_login():
     else:
         msg = f"invalid credentials. {remaining} attempts remaining."
     return jsonify({"ok": False, "message": msg}), 401
+
+
+@bp.route("/api/refresh", methods=["POST"])
+@jwt_required(refresh=True)
+def api_refresh():
+    identity = get_jwt_identity()
+    try:
+        user_id = int(identity)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "message": "invalid token identity"}), 401
+
+    result = db.session.execute(
+        text("SELECT id, username, role FROM users WHERE id = :id"),
+        {"id": user_id},
+    ).fetchone()
+    if not result:
+        return jsonify({"ok": False, "message": "user no longer exists"}), 404
+
+    access_token = create_access_token(
+        identity=str(result[0]),
+        additional_claims={"username": result[1], "role": result[2]},
+    )
+    return jsonify({
+        "ok": True,
+        "access_token": access_token,
+        "token_type": "Bearer",
+    }), 200
+
+
+@bp.route("/api/me", methods=["GET"])
+@jwt_required()
+def api_me():
+    identity = get_jwt_identity()
+    try:
+        user_id = int(identity)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "message": "invalid token identity"}), 401
+
+    result = db.session.execute(
+        text("SELECT id, username, email, role, phone FROM users WHERE id = :id"),
+        {"id": user_id},
+    ).fetchone()
+    if not result:
+        return jsonify({"ok": False, "message": "user not found"}), 404
+
+    return jsonify({
+        "ok": True,
+        "user": {
+            "id": result[0],
+            "username": result[1],
+            "email": result[2],
+            "role": result[3],
+            "phone": result[4],
+        },
+    }), 200
+
+
+@bp.route("/logout", methods=["GET"])
+def logout():
+    response = redirect(url_for("auth.login"))
+    unset_jwt_cookies(response)
+    return response
 
 
 @bp.route("/factory/signup", methods=["GET", "POST"])
@@ -240,7 +332,7 @@ def merchant_signup():
 
             if nationa_num:
                 existing = db.session.execute(
-                    text("SELECT id FROM retailers WHERE nationa_num = :n"),
+                    text("SELECT id FROM merchants WHERE nationa_num = :n"),
                     {"n": nationa_num},
                 ).fetchone()
                 if existing:
@@ -252,7 +344,7 @@ def merchant_signup():
             # Generate OTP and store pending registration
             otp_code = str(secrets.randbelow(900000) + 100000)
             session["pending_signup"] = {
-                "role": "retailer",
+                "role": "merchant",
                 "form_data": {
                     "username": username,
                     "email": email,
@@ -328,12 +420,18 @@ def verify_otp():
             flash("انتهت صلاحية رمز التحقق أو تم تجاوز عدد المحاولات. يرجى طلب رمز جديد من الأسفل.", "danger")
         elif submitted_otp == pending.get("otp_code"):
             if mode == "login":
-                session["user_id"] = pending["user_id"]
-                session["username"] = pending["username"]
-                session["role"] = pending["role"]
+                access_token = create_access_token(
+                    identity=str(pending["user_id"]),
+                    additional_claims={
+                        "username": pending["username"],
+                        "role": pending["role"],
+                    },
+                )
                 session.pop("pending_login", None)
                 flash("تم تسجيل الدخول بنجاح", "success")
-                return redirect(url_for("main.factory_profile"))
+                response = redirect(url_for("main.factory_profile"))
+                set_access_cookies(response, access_token)
+                return response
 
             # mode == 'signup': create the account now that OTP is confirmed
             try:
@@ -358,7 +456,7 @@ def verify_otp():
 
                 if role == "Manufacturer":
                     sql_manufacturer = text("""
-                        INSERT INTO manufacturers (user_id, commercial_register, address, have_cars, factory_name)
+                        INSERT INTO manufacturers (id, commercial_register, address, have_cars, factory_name)
                         VALUES (:user_id, :commercial_register, :address, :have_cars, :factory_name);
                     """)
                     db.session.execute(sql_manufacturer, {
@@ -368,10 +466,10 @@ def verify_otp():
                         "have_cars": True if form_data["shipping_available"] == "yes" else False,
                         "factory_name": form_data["factory_name"],
                     })
-                else:  # retailer
+                else:  # merchant
                     nationa_num = int(str(form_data["national_id"])[-9:]) if form_data.get("national_id") else None
                     sql_merchant = text("""
-                        INSERT INTO retailers (user_id, commercial_register, shipping_address, nationa_num)
+                        INSERT INTO merchants (id, commercial_register, shipping_address, nationa_num)
                         VALUES (:user_id, :commercial_register, :shipping_address, :nationa_num);
                     """)
                     db.session.execute(sql_merchant, {
