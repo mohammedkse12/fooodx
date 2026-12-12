@@ -1,10 +1,33 @@
-**/.env
+# Version control and editor files
 .git
-.venv
+.gitignore
+.gitattributes
 .vscode
+
+# Python
+.venv
+venv
+__pycache__
 **/__pycache__
-database
+*.py[cod]
+*.egg-info
+
+# Secrets and local environment
+.env
+.env.*
+
+# Local databases, dumps and logs
 instance
-logs
 backups
+logs
+*.db
+*.sqlite
+*.sqlite3
 foodx_backup.sql
+
+# Docker and documentation files (not needed inside the app image)
+Dockerfile
+docker
+docker-compose*.yml
+.dockerignore
+README.md
