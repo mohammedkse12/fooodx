@@ -34,6 +34,7 @@ class Config:
         )
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    MAX_CONTENT_LENGTH = 4 * 1024 * 1024
     SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
     WTF_CSRF_ENABLED = False
 

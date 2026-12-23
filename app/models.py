@@ -70,6 +70,9 @@ class Manufacturer(BaseModel):
     address = db.Column(db.String(200), nullable=False)
     have_cars = db.Column(db.Boolean, server_default=db.text("false"))
     factory_name = db.Column(db.String(100))
+    bank_account_name = db.Column(db.String(100))
+    bank_name = db.Column(db.String(100))
+    account_number = db.Column(db.String(50))
 
     user = db.relationship("User", back_populates="manufacturer")
     products = db.relationship("Product", back_populates="manufacturer", cascade="all, delete-orphan")
@@ -122,6 +125,8 @@ class Product(BaseModel):
     created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
     updated_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
     status = db.Column(db.String(60), server_default=db.text("'active'"))
+    units_per_box = db.Column(db.Integer, nullable=False, server_default=db.text("1"))
+    is_available = db.Column(db.Boolean, nullable=False, server_default=db.text("true"))
 
     __table_args__ = (
         db.CheckConstraint("price >= 0", name="products_price_check"),
@@ -129,6 +134,7 @@ class Product(BaseModel):
             "status IN ('active', 'inactive')",
             name="products_status_check",
         ),
+        db.CheckConstraint("units_per_box > 0", name="products_units_per_box_check"),
     )
 
     manufacturer = db.relationship("Manufacturer", back_populates="products")
@@ -377,6 +383,87 @@ class Transaction(BaseModel):
     return_record = db.relationship("Return", back_populates="transactions")
 
 
+class TopupRequest(BaseModel):
+    __tablename__ = "topup_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    reference = db.Column(db.String(80), nullable=False, unique=True)
+    receipt_name = db.Column(db.String(255))
+    receipt_url = db.Column(db.String(500))
+    status = db.Column(db.String(20), nullable=False, server_default=db.text("'pending'"))
+    reason = db.Column(db.Text)
+    created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
+    reviewed_at = db.Column(db.DateTime(timezone=True))
+
+    __table_args__ = (
+        db.CheckConstraint("amount > 0", name="topup_requests_amount_check"),
+        db.CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="topup_requests_status_check",
+        ),
+    )
+
+
+class WithdrawalRequest(BaseModel):
+    __tablename__ = "withdrawal_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    manufacturer_id = db.Column(
+        db.Integer,
+        db.ForeignKey("manufacturers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    note = db.Column(db.String(300))
+    status = db.Column(db.String(20), nullable=False, server_default=db.text("'pending'"))
+    reason = db.Column(db.Text)
+    created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
+    reviewed_at = db.Column(db.DateTime(timezone=True))
+
+    __table_args__ = (
+        db.CheckConstraint("amount > 0", name="withdrawal_requests_amount_check"),
+        db.CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="withdrawal_requests_status_check",
+        ),
+    )
+
+
+class Debt(BaseModel):
+    __tablename__ = "debts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    merchant_id = db.Column(
+        db.Integer,
+        db.ForeignKey("merchants.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    manufacturer_id = db.Column(
+        db.Integer,
+        db.ForeignKey("manufacturers.id"),
+        nullable=False,
+    )
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    due_date = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
+    paid_at = db.Column(db.DateTime(timezone=True))
+
+    __table_args__ = (
+        db.CheckConstraint("amount > 0", name="debts_amount_check"),
+    )
+
+
 class Notification(BaseModel):
     __tablename__ = "notifications"
 
@@ -399,6 +486,7 @@ __all__ = [
     "Admin",
     "Category",
     "Manufacturer",
+    "Debt",
     "Merchant",
     "Notification",
     "Order",
@@ -409,7 +497,9 @@ __all__ = [
     "Return",
     "ReturnItem",
     "SchemaMigration",
+    "TopupRequest",
     "Transaction",
     "User",
     "Wallet",
+    "WithdrawalRequest",
 ]

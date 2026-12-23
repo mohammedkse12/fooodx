@@ -10,8 +10,9 @@ Requirements: Docker Engine / Docker Desktop with Compose v2.
 docker compose up --build -d
 ```
 
-Open <http://localhost:5000>. The health endpoint is at
-<http://localhost:5000/health>.
+Open <http://localhost:5000> (redirects to the React app at `/app/`). The health
+endpoint is at <http://localhost:5000/health>. The Docker build compiles the
+React frontend automatically.
 
 Useful commands:
 
@@ -109,14 +110,55 @@ docker run --rm -p 5001:5000 -v "${PWD}/instance:/app/instance" foodx-app
 
 ## Run locally without Docker
 
+Build the React frontend first (its output goes to `app/static/react`):
+
 ```bash
-python -m venv .venv
-.venv\Scripts\activate        # Windows
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+Then install the Python packages and start Flask:
+
+```bash
 pip install -r requirements.txt
 python run.py
 ```
 
-The app reads `.env`. With `USE_POSTGRES=0` it uses SQLite in `instance/foodx.db`.
+Open <http://localhost:5000/app/>. No `.env` file is required: by default
+`USE_POSTGRES=0` and the app uses SQLite in `instance/foodx.db`. Create a `.env`
+only if you want PostgreSQL or SMTP settings.
+
+To populate the empty business tables with the platform categories and a small
+demo catalog (four factories, twelve products, and a funded demo merchant), run:
+
+```bash
+python scripts/seed_demo.py
+```
+
+The script is idempotent: categories are always ensured, while the demo
+catalog and accounts are only created when no manufacturers or products exist.
+Demo password for all seeded accounts: `Demo@12345`.
+
+| Account | Role | Notes |
+| --- | --- | --- |
+| `demo_merchant` | merchant | wallet balance 250,000 SDG |
+| `demo_factory_nile` | factory | Nile factory |
+| `demo_factory_jazira` | factory | Jazira factory |
+| `demo_factory_amal` | factory | Amal food factory |
+| `demo_factory_dal` | factory | Dal food company |
+
+### VS Code
+
+`.vscode/launch.json` has a ready-to-run **FoodX: Flask (run.py)** configuration
+that uses the system Python interpreter and runs the **FoodX: Install all
+requirements** task (installs Python packages and builds the frontend) before
+starting on port 5000. Open Run and Debug, choose it, and press F5.
+
+For frontend development with hot reload, run `npm run dev` inside `frontend/`
+and open <http://localhost:5173/app/> (API calls are proxied to Flask on port
+5000).
 
 ## Troubleshooting
 

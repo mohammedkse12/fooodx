@@ -1,18 +1,9 @@
-"""Authentication, registration and OTP routes."""
+"""Authentication, registration and OTP routes (JSON API)."""
+import re
 import secrets
 import time
 
-from flask import (
-    Blueprint,
-    current_app,
-    flash,
-    jsonify,
-    redirect,
-    render_template,
-    request,
-    session,
-    url_for,
-)
+from flask import Blueprint, current_app, jsonify, request, session
 from flask_jwt_extended import (
     create_access_token,
     create_refresh_token,
@@ -25,7 +16,6 @@ from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from config import db
-from ..forms import LoginForm, factorySignup, merchantSignupForm
 from ..mailer import send_otp_email
 
 bp = Blueprint("auth", __name__)
@@ -34,6 +24,8 @@ bp = Blueprint("auth", __name__)
 FAILED_LOGIN_ATTEMPTS = {}
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_SECONDS = 2 * 60 * 60  # 2 hours
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+FACTORY_PASSWORD_RE = re.compile(r"^[A-Za-z\d@$!%*?&]+$")
 
 
 def _get_client_ip():
@@ -73,54 +65,415 @@ def _reset_failed_attempts(ip):
     FAILED_LOGIN_ATTEMPTS.pop(ip, None)
 
 
-@bp.route("/login", methods=["GET", "POST"])
-def login():
-    form = LoginForm()
-    if form.validate_on_submit():
-        ip = _get_client_ip()
+def _error(message, status=400, code=None):
+    payload = {"ok": False, "message": message}
+    if code:
+        payload["code"] = code
+    return jsonify(payload), status
 
-        if _is_locked_out(ip):
-            flash("لقد تجاوزت عدد محاولات تسجيل الدخول المسموحة (5 محاولات). يمكنك المحاولة مرة أخرى بعد ساعتين.", "danger")
-            return render_template("login.html", form=form), 429
 
-        user_id = request.form.get("user_id") or request.form.get("username")
-        password = request.form.get("password")
+def _json_body():
+    if request.is_json:
+        data = request.get_json(silent=True)
+    else:
+        data = dict(request.form)
+    return data if isinstance(data, dict) else {}
 
-        if not user_id or not password:
-            flash("يرجى إدخال اسم المستخدم وكلمة المرور", "danger")
-            return render_template("login.html", form=form)
 
-        sql = text("SELECT id, username, email, password, role FROM users WHERE username = :uid OR email = :uid;")
-        result = db.session.execute(sql, {"uid": user_id}).fetchone()
+def _mask_email(email):
+    if not email or "@" not in email:
+        return email
+    local, domain = email.split("@", 1)
+    return local[:1] + "***@" + domain
 
-        if result and check_password_hash(result[3], password):
-            _reset_failed_attempts(ip)
-            # Password correct -> require email OTP (2FA) before opening a session
-            otp_code = str(secrets.randbelow(900000) + 100000)
-            session["pending_login"] = {
-                "user_id": result[0],
-                "username": result[1],
-                "email": result[2],
-                "role": result[4],
-                "otp_code": otp_code,
-                "attempts": 0,
-                "expires_at": time.time() + 600,
-            }
-            sent = send_otp_email(result[2], otp_code)
-            if not sent:
-                flash("لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق للتجربة هو: " + otp_code, "info")
-            else:
-                flash("تم إرسال رمز التحقق (OTP) إلى بريدك الإلكتروني لتأكيد تسجيل الدخول.", "info")
-            return redirect(url_for("auth.verify_otp"))
 
-        _record_failed_attempt(ip)
-        remaining = MAX_FAILED_ATTEMPTS - FAILED_LOGIN_ATTEMPTS.get(ip, {}).get("count", 0)
-        if remaining > 0:
-            flash(f"اسم المستخدم أو كلمة المرور غير صحيحة. متبقي {remaining} محاولات.", "danger")
-        else:
-            flash("لقد تجاوزت عدد محاولات تسجيل الدخول المسموحة (5 محاولات). يمكنك المحاولة مرة أخرى بعد ساعتين.", "danger")
-    return render_template("login.html", form=form)
+def _new_otp():
+    return str(secrets.randbelow(900000) + 100000)
 
+
+def _send_otp_response(mode, email, otp_code):
+    sent = send_otp_email(email, otp_code)
+    if sent:
+        message = "تم إرسال رمز التحقق (OTP) إلى بريدك الإلكتروني."
+    else:
+        message = "لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق متوفر في سجل الخادم للتجربة."
+    return jsonify({
+        "ok": True,
+        "step": "otp",
+        "mode": mode,
+        "masked_email": _mask_email(email),
+        "message": message,
+    })
+
+
+def _get_pending_flow():
+    """Pick the active OTP flow (signup|login). If both exist, the most recent wins."""
+    pending_signup = session.get("pending_signup")
+    pending_login = session.get("pending_login")
+    if pending_signup and pending_login:
+        if pending_signup.get("expires_at", 0) >= pending_login.get("expires_at", 0):
+            return pending_signup, "signup"
+        return pending_login, "login"
+    if pending_signup:
+        return pending_signup, "signup"
+    if pending_login:
+        return pending_login, "login"
+    return None, None
+
+
+def _save_pending(mode, pending):
+    if mode == "signup":
+        session["pending_signup"] = pending
+    else:
+        session["pending_login"] = pending
+
+
+# ---------------------------------------------------------------------------
+# Authentication API (JSON, session-based OTP before issuing JWT cookies)
+# ---------------------------------------------------------------------------
+
+@bp.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    ip = _get_client_ip()
+    data = _json_body()
+    identifier = str(data.get("user_id") or data.get("username") or "").strip()
+    password = data.get("password") or ""
+
+    if not identifier or not password:
+        return _error("يرجى إدخال اسم المستخدم وكلمة المرور", 400, "INVALID_INPUT")
+
+    if _is_locked_out(ip):
+        return _error(
+            "لقد تجاوزت عدد محاولات تسجيل الدخول المسموحة (5 محاولات). يمكنك المحاولة مرة أخرى بعد ساعتين.",
+            429,
+            "LOCKED_OUT",
+        )
+
+    result = db.session.execute(
+        text("SELECT id, username, email, password, role FROM users WHERE username = :uid OR email = :uid;"),
+        {"uid": identifier},
+    ).fetchone()
+
+    if result and check_password_hash(result[3], password):
+        _reset_failed_attempts(ip)
+        db_user_id, username, email, _password_hash, role = result
+        otp_code = _new_otp()
+        session["pending_login"] = {
+            "user_id": db_user_id,
+            "username": username,
+            "email": email,
+            "role": role,
+            "otp_code": otp_code,
+            "attempts": 0,
+            "expires_at": time.time() + 600,
+        }
+        session.pop("pending_signup", None)
+        return _send_otp_response("login", email, otp_code)
+
+    _record_failed_attempt(ip)
+    remaining = MAX_FAILED_ATTEMPTS - FAILED_LOGIN_ATTEMPTS.get(ip, {}).get("count", 0)
+    if remaining <= 0:
+        message = "لقد تجاوزت عدد محاولات تسجيل الدخول المسموحة (5 محاولات). يمكنك المحاولة مرة أخرى بعد ساعتين."
+    else:
+        message = f"اسم المستخدم أو كلمة المرور غير صحيحة. متبقي {remaining} محاولات."
+    return _error(message, 401, "INVALID_CREDENTIALS")
+
+
+@bp.route("/api/auth/signup/merchant", methods=["POST"])
+def api_auth_signup_merchant():
+    data = _json_body()
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    email = str(data.get("email") or "").strip()
+    phone = str(data.get("phone") or "").strip()
+    location = str(data.get("detailed_location") or data.get("other_location") or "").strip()
+    national_id = str(data.get("national_id") or "").strip()
+
+    if len(username) < 4 or len(username) > 30:
+        return _error("اسم المستخدم يجب أن يكون بين 4 و30 حرفاً.", 400, "INVALID_USERNAME")
+    if len(password) < 8 or len(password) > 32:
+        return _error("كلمة المرور يجب أن تكون بين 8 و32 حرفاً.", 400, "INVALID_PASSWORD")
+    if not EMAIL_RE.match(email):
+        return _error("يرجى إدخال بريد إلكتروني صحيح.", 400, "INVALID_EMAIL")
+    if not re.fullmatch(r"\d{9,12}", phone):
+        return _error("رقم الهاتف يجب أن يتكون من 9 إلى 12 رقماً.", 400, "INVALID_PHONE")
+    if not location:
+        return _error("يرجى إدخال الموقع بالتفصيل.", 400, "INVALID_LOCATION")
+    if not national_id or not national_id.isdigit():
+        return _error("الرقم الوطني يجب أن يتكون من أرقام فقط.", 400, "INVALID_NATIONAL_ID")
+    if len(national_id) < 11:
+        return _error("الرقم الوطني يجب أن يتكون من 11 رقماً على الأقل.", 400, "INVALID_NATIONAL_ID")
+
+    existing_account = db.session.execute(
+        text("SELECT id FROM users WHERE username = :u OR email = :e;"),
+        {"u": username, "e": email},
+    ).fetchone()
+    if existing_account:
+        return _error(
+            "يوجد حساب مسجل مسبقاً بنفس اسم المستخدم أو البريد الإلكتروني. إذا كان لك حساب بالفعل فبإمكانك تسجيل الدخول مباشرة.",
+            409,
+            "ACCOUNT_EXISTS",
+        )
+
+    nationa_num = int(national_id[-9:])
+    existing_national = db.session.execute(
+        text("SELECT id FROM merchants WHERE nationa_num = :n;"),
+        {"n": nationa_num},
+    ).fetchone()
+    if existing_national:
+        return _error(
+            "هذا الرقم الوطني مسجل مسبقاً. إذا كان حسابك مسجلاً بالفعل يمكنك تسجيل الدخول مباشرة.",
+            409,
+            "NATIONAL_ID_EXISTS",
+        )
+
+    otp_code = _new_otp()
+    session["pending_signup"] = {
+        "role": "merchant",
+        "form_data": {
+            "username": username,
+            "email": email,
+            "phone": phone,
+            "detailed_location": location,
+            "national_id": national_id,
+        },
+        "hashed_password": generate_password_hash(password),
+        "email": email,
+        "otp_code": otp_code,
+        "attempts": 0,
+        "expires_at": time.time() + 600,
+    }
+    session.pop("pending_login", None)
+    return _send_otp_response("signup", email, otp_code)
+
+
+@bp.route("/api/auth/signup/factory", methods=["POST"])
+def api_auth_signup_factory():
+    data = _json_body()
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    factory_name = str(data.get("factory_name") or "").strip()
+    email = str(data.get("email") or "").strip()
+    phone = str(data.get("phone") or "").strip()
+    location = str(data.get("location") or "").strip()
+    shipping_available = str(data.get("shipping_available") or "").strip()
+    commercial_register = str(data.get("commercial_register") or "").strip()
+
+    if len(username) < 10 or len(username) > 30:
+        return _error("اسم المستخدم يجب أن يكون بين 10 و30 حرفاً.", 400, "INVALID_USERNAME")
+    if len(password) < 8 or len(password) > 25:
+        return _error("كلمة المرور يجب أن تكون بين 8 و25 حرفاً.", 400, "INVALID_PASSWORD")
+    if not FACTORY_PASSWORD_RE.match(password):
+        return _error("كلمة المرور تحتوي على رموز غير مسموحة.", 400, "INVALID_PASSWORD")
+    if len(factory_name) < 2 or len(factory_name) > 50:
+        return _error("اسم المصنع يجب أن يكون بين 2 و50 حرفاً.", 400, "INVALID_FACTORY_NAME")
+    if not EMAIL_RE.match(email):
+        return _error("يرجى إدخال بريد إلكتروني صحيح.", 400, "INVALID_EMAIL")
+    if not re.fullmatch(r"\d{9,12}", phone):
+        return _error("رقم الهاتف يجب أن يتكون من 9 إلى 12 رقماً.", 400, "INVALID_PHONE")
+    if not location:
+        return _error("يرجى إدخال الموقع بالتفصيل.", 400, "INVALID_LOCATION")
+    if shipping_available not in ("yes", "no"):
+        return _error("يرجى تحديد مدى توفر وسيلة شحن للطلبات.", 400, "INVALID_SHIPPING")
+    if not commercial_register.isdigit():
+        return _error("رقم السجل التجاري يجب أن يتكون من أرقام فقط.", 400, "INVALID_COMMERCIAL_REGISTER")
+
+    existing_account = db.session.execute(
+        text("SELECT id FROM users WHERE username = :u OR email = :e;"),
+        {"u": username, "e": email},
+    ).fetchone()
+    if existing_account:
+        return _error(
+            "يوجد حساب مسجل مسبقاً بنفس اسم المستخدم أو البريد الإلكتروني. إذا كان لك حساب بالفعل فبإمكانك تسجيل الدخول مباشرة.",
+            409,
+            "ACCOUNT_EXISTS",
+        )
+
+    otp_code = _new_otp()
+    session["pending_signup"] = {
+        "role": "Manufacturer",
+        "form_data": {
+            "username": username,
+            "email": email,
+            "phone": phone,
+            "factory_name": factory_name,
+            "location": location,
+            "shipping_available": shipping_available,
+            "commercial_register": commercial_register,
+        },
+        "hashed_password": generate_password_hash(password),
+        "email": email,
+        "otp_code": otp_code,
+        "attempts": 0,
+        "expires_at": time.time() + 600,
+    }
+    session.pop("pending_login", None)
+    return _send_otp_response("signup", email, otp_code)
+
+
+@bp.route("/api/auth/pending", methods=["GET"])
+def api_auth_pending():
+    pending, mode = _get_pending_flow()
+    if not pending:
+        return jsonify(None)
+    if time.time() > pending.get("expires_at", 0):
+        state = "expired"
+    elif pending.get("attempts", 0) >= 5:
+        state = "blocked"
+    else:
+        state = "ok"
+    return jsonify({
+        "mode": mode,
+        "masked_email": _mask_email(pending.get("email")),
+        "state": state,
+    })
+
+
+@bp.route("/api/auth/verify-otp", methods=["POST"])
+def api_auth_verify_otp():
+    pending, mode = _get_pending_flow()
+    if not pending:
+        return _error("لا يوجد طلب تحقق معلق. يرجى البدء من جديد.", 400, "NO_PENDING")
+
+    if time.time() > pending.get("expires_at", 0):
+        return _error("انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد.", 400, "OTP_EXPIRED")
+    if pending.get("attempts", 0) >= 5:
+        return _error("تم بلوغ الحد الأقصى للمحاولات (5). يرجى طلب رمز جديد للمتابعة.", 429, "OTP_BLOCKED")
+
+    data = _json_body()
+    submitted_otp = str(data.get("otp") or "").strip()
+    if submitted_otp != pending.get("otp_code"):
+        pending["attempts"] = pending.get("attempts", 0) + 1
+        _save_pending(mode, pending)
+        if pending["attempts"] >= 5:
+            return _error("تم بلوغ الحد الأقصى للمحاولات (5). يرجى طلب رمز جديد للمتابعة.", 429, "OTP_BLOCKED")
+        return _error(
+            f"رمز التحقق غير صحيح. المحاولات المتبقية: {5 - pending['attempts']}",
+            400,
+            "INVALID_OTP",
+        )
+
+    if mode == "login":
+        access_token = create_access_token(
+            identity=str(pending["user_id"]),
+            additional_claims={
+                "username": pending["username"],
+                "role": pending["role"],
+            },
+        )
+        session.pop("pending_login", None)
+        response = jsonify({
+            "ok": True,
+            "mode": "login",
+            "message": "تم تسجيل الدخول بنجاح",
+            "user": {
+                "id": pending["user_id"],
+                "username": pending["username"],
+                "email": pending.get("email"),
+                "role": pending["role"],
+            },
+        })
+        set_access_cookies(response, access_token)
+        return response
+
+    # mode == 'signup': create the account now that OTP is confirmed
+    try:
+        role = pending["role"]
+        form_data = pending["form_data"]
+        hashed_password = pending["hashed_password"]
+        email = pending["email"]
+
+        sql_user = text("""
+            INSERT INTO users (username, email, password, role, phone)
+            VALUES (:username, :email, :password, :role, :phone)
+            RETURNING id;
+        """)
+        result = db.session.execute(sql_user, {
+            "username": form_data["username"],
+            "email": email,
+            "password": hashed_password,
+            "role": role,
+            "phone": form_data["phone"],
+        })
+        user_id = result.fetchone()[0]
+
+        if role == "Manufacturer":
+            sql_manufacturer = text("""
+                INSERT INTO manufacturers (id, commercial_register, address, have_cars, factory_name)
+                VALUES (:user_id, :commercial_register, :address, :have_cars, :factory_name);
+            """)
+            db.session.execute(sql_manufacturer, {
+                "user_id": user_id,
+                "commercial_register": form_data["commercial_register"],
+                "address": form_data["location"],
+                "have_cars": form_data["shipping_available"] == "yes",
+                "factory_name": form_data["factory_name"],
+            })
+        else:  # merchant
+            nationa_num = int(str(form_data["national_id"])[-9:]) if form_data.get("national_id") else None
+            sql_merchant = text("""
+                INSERT INTO merchants (id, commercial_register, shipping_address, nationa_num)
+                VALUES (:user_id, :commercial_register, :shipping_address, :nationa_num);
+            """)
+            db.session.execute(sql_merchant, {
+                "user_id": user_id,
+                "commercial_register": None,
+                "shipping_address": form_data["detailed_location"],
+                "nationa_num": nationa_num,
+            })
+
+        db.session.commit()
+        session.pop("pending_signup", None)
+        return jsonify({
+            "ok": True,
+            "mode": "signup",
+            "message": "تم تأكيد البريد الإلكتروني وإنشاء الحساب بنجاح! يمكنك الآن تسجيل الدخول.",
+        }), 201
+    except Exception as exc:
+        db.session.rollback()
+        msg = str(exc).lower()
+        if "duplicate key" in msg or "unique" in msg:
+            session.pop("pending_signup", None)
+            return _error(
+                "استُخدم اسم المستخدم أو البريد الإلكتروني أو الرقم الوطني أثناء تأكيد الحساب. يرجى بدء التسجيل من جديد.",
+                409,
+                "DUPLICATE_ACCOUNT",
+            )
+        return _error("حدث خطأ أثناء تأكيد الحساب. يرجى المحاولة مرة أخرى.", 500, "SIGNUP_FAILED")
+
+
+@bp.route("/api/auth/resend-otp", methods=["POST"])
+def api_auth_resend_otp():
+    pending, mode = _get_pending_flow()
+    if not pending:
+        return _error("لا يوجد طلب تحقق معلق.", 400, "NO_PENDING")
+
+    new_otp = _new_otp()
+    pending["otp_code"] = new_otp
+    pending["attempts"] = 0
+    pending["expires_at"] = time.time() + 600
+    _save_pending(mode, pending)
+
+    sent = send_otp_email(pending["email"], new_otp)
+    if sent:
+        message = "تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني."
+    else:
+        message = "لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق الجديد متوفر في سجل الخادم للتجربة."
+    return jsonify({"ok": True, "message": message})
+
+
+@bp.route("/api/auth/logout", methods=["POST"])
+def api_auth_logout():
+    session.pop("pending_login", None)
+    session.pop("pending_signup", None)
+    response = jsonify({"ok": True, "message": "تم تسجيل الخروج بنجاح"})
+    unset_jwt_cookies(response)
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Existing JWT helpers (kept for API clients)
+# ---------------------------------------------------------------------------
 
 @bp.route("/api/login", methods=["POST"])
 def api_login():
@@ -132,14 +485,7 @@ def api_login():
             "message": "لقد تجاوزت عدد محاولات تسجيل الدخول المسموحة (5 محاولات). يمكنك المحاولة مرة أخرى بعد ساعتين.",
         }), 429
 
-    data = None
-    try:
-        data = request.get_json(force=True)
-    except Exception:
-        pass
-
-    if not data:
-        data = dict(request.form)
+    data = _json_body()
 
     identifier = data.get("user_id") if isinstance(data, dict) else None
     password = data.get("password") if isinstance(data, dict) else None
@@ -234,299 +580,3 @@ def api_me():
             "phone": result[4],
         },
     }), 200
-
-
-@bp.route("/logout", methods=["GET"])
-def logout():
-    response = redirect(url_for("auth.login"))
-    unset_jwt_cookies(response)
-    return response
-
-
-@bp.route("/factory/signup", methods=["GET", "POST"])
-def factory_signup():
-    form = factorySignup()
-    if form.validate_on_submit():
-        try:
-            username = request.form.get("username")
-            password = request.form.get("password")
-            factory_name = request.form.get("factory_name") or request.form.get("factoryName")
-            email = request.form.get("email")
-            phone = request.form.get("phone")
-            location = request.form.get("location") or request.form.get("detailed_location")
-            shipping_available = request.form.get("shipping_available") or request.form.get("has_shipping")
-            commercial_register = request.form.get("commercial_register")
-
-            # Check for existing username/email
-            existing = db.session.execute(
-                text("SELECT id FROM users WHERE username = :u OR email = :e"),
-                {"u": username, "e": email},
-            ).fetchone()
-            if existing:
-                flash("يوجد حساب مسجل مسبقاً بنفس اسم المستخدم أو البريد الإلكتروني. إذا كان لك حساب بالفعل فبإمكانك تسجيل الدخول مباشرة.", "danger")
-                return render_template("factory_signup.html", form=form)
-
-            hashed_password = generate_password_hash(password)
-
-            # Generate OTP and store pending registration
-            otp_code = str(secrets.randbelow(900000) + 100000)
-            session["pending_signup"] = {
-                "role": "Manufacturer",
-                "form_data": {
-                    "username": username,
-                    "email": email,
-                    "phone": phone,
-                    "factory_name": factory_name,
-                    "location": location,
-                    "shipping_available": shipping_available,
-                    "commercial_register": commercial_register,
-                },
-                "hashed_password": hashed_password,
-                "email": email,
-                "otp_code": otp_code,
-                "attempts": 0,
-                "expires_at": time.time() + 600,  # 10 minutes
-            }
-
-            sent = send_otp_email(email, otp_code)
-            if not sent:
-                flash("لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق للتجربة هو: " + otp_code, "info")
-            else:
-                flash("تم إرسال رمز التحقق (OTP) إلى بريدك الإلكتروني. يرجى التحقق من صندوق الوارد.", "info")
-            return redirect(url_for("auth.verify_otp"))
-
-        except Exception as e:
-            db.session.rollback()
-            flash(f"حدث خطأ أثناء التسجيل: {str(e)}", "danger")
-    return render_template("factory_signup.html", form=form)
-
-
-@bp.route("/merchant/signup", methods=["GET", "POST"])
-def merchant_signup():
-    form = merchantSignupForm()
-    if form.validate_on_submit():
-        try:
-            username = request.form.get("username")
-            password = request.form.get("password")
-            email = request.form.get("email")
-            phone = request.form.get("phone")
-            detailed_location = request.form.get("detailed_location") or request.form.get("other_location")
-            national_id = request.form.get("national_id")
-
-            username = username.strip() if username else username
-            email = email.strip() if email else email
-
-            existing_account = db.session.execute(
-                text("SELECT id FROM users WHERE username = :u OR email = :e"),
-                {"u": username, "e": email},
-            ).fetchone()
-            if existing_account:
-                flash("يوجد حساب مسجل مسبقاً بنفس اسم المستخدم أو البريد الإلكتروني. إذا كان لك حساب بالفعل فبإمكانك تسجيل الدخول مباشرة.", "danger")
-                return render_template("merchant_signUp.html", form=form)
-
-            if national_id and not str(national_id).isdigit():
-                flash("يجب أن يتكون الرقم الوطني من أرقام فقط.", "danger")
-                return render_template("merchant_signUp.html", form=form)
-
-            nationa_num = int(str(national_id)[-9:]) if national_id else None
-
-            if nationa_num:
-                existing = db.session.execute(
-                    text("SELECT id FROM merchants WHERE nationa_num = :n"),
-                    {"n": nationa_num},
-                ).fetchone()
-                if existing:
-                    flash("هذا الرقم الوطني مسجل مسبقاً. إذا كان حسابك مسجلاً بالفعل يمكنك تسجيل الدخول مباشرة.", "danger")
-                    return render_template("merchant_signUp.html", form=form)
-
-            hashed_password = generate_password_hash(password)
-
-            # Generate OTP and store pending registration
-            otp_code = str(secrets.randbelow(900000) + 100000)
-            session["pending_signup"] = {
-                "role": "merchant",
-                "form_data": {
-                    "username": username,
-                    "email": email,
-                    "phone": phone,
-                    "detailed_location": detailed_location,
-                    "national_id": national_id,
-                },
-                "hashed_password": hashed_password,
-                "email": email,
-                "otp_code": otp_code,
-                "attempts": 0,
-                "expires_at": time.time() + 600,  # 10 minutes
-            }
-
-            sent = send_otp_email(email, otp_code)
-            if not sent:
-                flash("لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق للتجربة هو: " + otp_code, "info")
-            else:
-                flash("تم إرسال رمز التحقق (OTP) إلى بريدك الإلكتروني. يرجى التحقق من صندوق الوارد.", "info")
-            return redirect(url_for("auth.verify_otp"))
-
-        except Exception as e:
-            db.session.rollback()
-            flash(f"حدث خطأ أثناء التسجيل: {str(e)}", "danger")
-    elif request.method == "POST":
-        if form.errors:
-            failed_fields = "، ".join(form[field].label.text for field in form.errors)
-            flash(f"يرجى مراجعة الحقول التالية: {failed_fields}", "danger")
-        else:
-            flash("يرجى التحقق من البيانات وإعادة المحاولة.", "danger")
-    return render_template("merchant_signUp.html", form=form)
-
-
-def _get_pending_flow():
-    """Pick the active OTP flow (signup|login). If both exist, the most recent wins."""
-    pending_signup = session.get("pending_signup")
-    pending_login = session.get("pending_login")
-    if pending_signup and pending_login:
-        if pending_signup.get("expires_at", 0) >= pending_login.get("expires_at", 0):
-            return pending_signup, "signup"
-        return pending_login, "login"
-    if pending_signup:
-        return pending_signup, "signup"
-    if pending_login:
-        return pending_login, "login"
-    return None, None
-
-
-@bp.route("/verify-otp", methods=["GET", "POST"])
-def verify_otp():
-    pending, mode = _get_pending_flow()
-    if not pending:
-        flash("لا يوجد طلب تحقق معلق. يرجى البدء من جديد.", "danger")
-        return redirect(url_for("auth.login"))
-
-    # state: ok / expired / blocked (5 failed attempts)
-    if time.time() > pending.get("expires_at", 0):
-        state = "expired"
-    elif pending.get("attempts", 0) >= 5:
-        state = "blocked"
-    else:
-        state = "ok"
-
-    masked_email = None
-    if pending.get("email"):
-        parts = pending["email"].split("@")
-        masked_email = parts[0][:1] + "***@" + parts[1]
-
-    if request.method == "POST":
-        submitted_otp = request.form.get("otp", "").strip()
-
-        if state != "ok":
-            flash("انتهت صلاحية رمز التحقق أو تم تجاوز عدد المحاولات. يرجى طلب رمز جديد من الأسفل.", "danger")
-        elif submitted_otp == pending.get("otp_code"):
-            if mode == "login":
-                access_token = create_access_token(
-                    identity=str(pending["user_id"]),
-                    additional_claims={
-                        "username": pending["username"],
-                        "role": pending["role"],
-                    },
-                )
-                session.pop("pending_login", None)
-                flash("تم تسجيل الدخول بنجاح", "success")
-                response = redirect(url_for("main.factory_profile"))
-                set_access_cookies(response, access_token)
-                return response
-
-            # mode == 'signup': create the account now that OTP is confirmed
-            try:
-                role = pending["role"]
-                form_data = pending["form_data"]
-                hashed_password = pending["hashed_password"]
-                email = pending["email"]
-
-                sql_user = text("""
-                    INSERT INTO users (username, email, password, role, phone)
-                    VALUES (:username, :email, :password, :role, :phone)
-                    RETURNING id;
-                """)
-                result = db.session.execute(sql_user, {
-                    "username": form_data["username"],
-                    "email": email,
-                    "password": hashed_password,
-                    "role": role,
-                    "phone": form_data["phone"],
-                })
-                user_id = result.fetchone()[0]
-
-                if role == "Manufacturer":
-                    sql_manufacturer = text("""
-                        INSERT INTO manufacturers (id, commercial_register, address, have_cars, factory_name)
-                        VALUES (:user_id, :commercial_register, :address, :have_cars, :factory_name);
-                    """)
-                    db.session.execute(sql_manufacturer, {
-                        "user_id": user_id,
-                        "commercial_register": form_data["commercial_register"],
-                        "address": form_data["location"],
-                        "have_cars": True if form_data["shipping_available"] == "yes" else False,
-                        "factory_name": form_data["factory_name"],
-                    })
-                else:  # merchant
-                    nationa_num = int(str(form_data["national_id"])[-9:]) if form_data.get("national_id") else None
-                    sql_merchant = text("""
-                        INSERT INTO merchants (id, commercial_register, shipping_address, nationa_num)
-                        VALUES (:user_id, :commercial_register, :shipping_address, :nationa_num);
-                    """)
-                    db.session.execute(sql_merchant, {
-                        "user_id": user_id,
-                        "commercial_register": None,
-                        "shipping_address": form_data["detailed_location"],
-                        "nationa_num": nationa_num,
-                    })
-
-                db.session.commit()
-                session.pop("pending_signup", None)
-                flash("تم تأكيد البريد الإلكتروني وإنشاء الحساب بنجاح! يمكنك الآن تسجيل الدخول.", "success")
-                return redirect(url_for("auth.login"))
-            except Exception as e:
-                db.session.rollback()
-                msg = str(e).lower()
-                if "duplicate key" in msg or "unique" in msg:
-                    session.pop("pending_signup", None)
-                    flash("استُخدم اسم المستخدم أو البريد الإلكتروني أو الرقم الوطني أثناء تأكيد الحساب. يرجى بدء التسجيل من جديد.", "danger")
-                    return redirect(url_for("auth.login"))
-                flash(f"حدث خطأ أثناء تأكيد الحساب: {str(e)}", "danger")
-        else:
-            # wrong OTP -> count the attempt
-            pending["attempts"] = pending.get("attempts", 0) + 1
-            if mode == "signup":
-                session["pending_signup"] = pending
-            else:
-                session["pending_login"] = pending
-            if pending["attempts"] >= 5:
-                state = "blocked"
-                flash("تم بلوغ الحد الأقصى للمحاولات (5). يرجى طلب رمز جديد للمتابعة.", "danger")
-            else:
-                flash(f"رمز التحقق غير صحيح. المحاولات المتبقية: {5 - pending['attempts']}", "danger")
-
-    return render_template("verify_otp.html", masked_email=masked_email, mode=mode, state=state)
-
-
-@bp.route("/resend-otp", methods=["GET", "POST"])
-def resend_otp():
-    pending, mode = _get_pending_flow()
-    if not pending:
-        flash("لا يوجد طلب تحقق معلق.", "danger")
-        return redirect(url_for("auth.login"))
-
-    # Generate a fresh OTP and reset the attempt counter
-    new_otp = str(secrets.randbelow(900000) + 100000)
-    pending["otp_code"] = new_otp
-    pending["attempts"] = 0
-    pending["expires_at"] = time.time() + 600
-    if mode == "signup":
-        session["pending_signup"] = pending
-    else:
-        session["pending_login"] = pending
-
-    sent = send_otp_email(pending["email"], new_otp)
-    if not sent:
-        flash("لم يتم تجهيز إعدادات إرسال البريد بعد. رمز التحقق للتجربة هو: " + new_otp, "info")
-    else:
-        flash("تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني.", "info")
-    return redirect(url_for("auth.verify_otp"))

@@ -11,3 +11,10 @@ logs/
 foodx_backup.sql
 Designing Data Intensive Applications.pdf
 
+# Frontend dependencies and generated build output
+frontend/node_modules/
+app/static/react/
+
+# User-uploaded files (product images, transfer receipts)
+app/static/uploads/
+

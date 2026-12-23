@@ -12,10 +12,10 @@ jwt = JWTManager()
 
 
 def _jwt_error(message, status=401):
-    """Return JSON for API calls and redirect browsers to the login page."""
+    """Return JSON for API calls and send browsers to the React app."""
     if request.path.startswith("/api/"):
         return jsonify({"ok": False, "message": message}), status
-    return redirect(url_for("auth.login"))
+    return redirect(url_for("main.app_index"))
 
 
 @jwt.unauthorized_loader
@@ -316,6 +316,110 @@ def _run_schema_migrations(app):
 
             mark_applied("v6")
 
+        if not applied("v7"):
+            # Business columns and tables required by the React API.
+            db.session.execute(text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS "
+                "units_per_box INTEGER NOT NULL DEFAULT 1"
+            ))
+            db.session.execute(text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS "
+                "is_available BOOLEAN NOT NULL DEFAULT true"
+            ))
+            db.session.execute(text("""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'products_units_per_box_check'
+                    ) THEN
+                        ALTER TABLE products
+                        ADD CONSTRAINT products_units_per_box_check
+                        CHECK (units_per_box > 0);
+                    END IF;
+                END $$;
+            """))
+
+            db.session.execute(text(
+                "ALTER TABLE manufacturers ADD COLUMN IF NOT EXISTS "
+                "bank_account_name VARCHAR(100)"
+            ))
+            db.session.execute(text(
+                "ALTER TABLE manufacturers ADD COLUMN IF NOT EXISTS "
+                "bank_name VARCHAR(100)"
+            ))
+            db.session.execute(text(
+                "ALTER TABLE manufacturers ADD COLUMN IF NOT EXISTS "
+                "account_number VARCHAR(50)"
+            ))
+
+            db.session.execute(text("""
+                CREATE TABLE IF NOT EXISTS topup_requests (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL
+                        REFERENCES users(id) ON DELETE CASCADE,
+                    amount NUMERIC(12, 2) NOT NULL
+                        CONSTRAINT topup_requests_amount_check CHECK (amount > 0),
+                    reference VARCHAR(80) NOT NULL UNIQUE,
+                    receipt_name VARCHAR(255),
+                    receipt_url VARCHAR(500),
+                    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+                        CONSTRAINT topup_requests_status_check
+                        CHECK (status IN ('pending', 'approved', 'rejected')),
+                    reason TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    reviewed_at TIMESTAMPTZ
+                );
+            """))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS topup_requests_user_id_idx "
+                "ON topup_requests (user_id)"
+            ))
+
+            db.session.execute(text("""
+                CREATE TABLE IF NOT EXISTS withdrawal_requests (
+                    id SERIAL PRIMARY KEY,
+                    manufacturer_id INTEGER NOT NULL
+                        REFERENCES manufacturers(id) ON DELETE CASCADE,
+                    amount NUMERIC(12, 2) NOT NULL
+                        CONSTRAINT withdrawal_requests_amount_check CHECK (amount > 0),
+                    note VARCHAR(300),
+                    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+                        CONSTRAINT withdrawal_requests_status_check
+                        CHECK (status IN ('pending', 'approved', 'rejected')),
+                    reason TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    reviewed_at TIMESTAMPTZ
+                );
+            """))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS withdrawal_requests_manufacturer_idx "
+                "ON withdrawal_requests (manufacturer_id)"
+            ))
+
+            db.session.execute(text("""
+                CREATE TABLE IF NOT EXISTS debts (
+                    id SERIAL PRIMARY KEY,
+                    order_id INTEGER NOT NULL
+                        REFERENCES orders(id) ON DELETE CASCADE,
+                    merchant_id INTEGER NOT NULL
+                        REFERENCES merchants(id) ON DELETE CASCADE,
+                    manufacturer_id INTEGER NOT NULL
+                        REFERENCES manufacturers(id),
+                    amount NUMERIC(12, 2) NOT NULL
+                        CONSTRAINT debts_amount_check CHECK (amount > 0),
+                    due_date TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    paid_at TIMESTAMPTZ
+                );
+            """))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS debts_merchant_unpaid_idx "
+                "ON debts (merchant_id) WHERE paid_at IS NULL"
+            ))
+
+            mark_applied("v7")
+
 
 def create_app(config_object=Config):
     """Application factory for the FoodX API."""
@@ -333,8 +437,8 @@ def create_app(config_object=Config):
 
     # Blueprints
     from .routes.auth import bp as auth_bp
+    from .routes.catalog import bp as catalog_bp
     from .routes.main import bp as main_bp
-    from .routes.products import bp as products_bp
     from .routes.orders import bp as orders_bp
     from .routes.returns import bp as returns_bp
     from .routes.wallet import bp as wallet_bp
@@ -342,14 +446,24 @@ def create_app(config_object=Config):
 
     for blueprint in (
         auth_bp,
+        catalog_bp,
         main_bp,
-        products_bp,
         orders_bp,
         returns_bp,
         wallet_bp,
         admin_bp,
     ):
         app.register_blueprint(blueprint)
+
+    @app.errorhandler(413)
+    def _payload_too_large(error):
+        if request.path.startswith("/api/"):
+            return jsonify({
+                "ok": False,
+                "message": "حجم الملف المرفوع أكبر من المسموح.",
+                "code": "FILE_TOO_LARGE",
+            }), 413
+        return error
 
     _run_schema_migrations(app)
 

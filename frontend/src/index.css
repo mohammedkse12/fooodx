@@ -1,0 +1,30 @@
+@import 'tailwindcss';
+
+/* ألوان المنصة: غيّرها من هنا فتتغير في كل الصفحات */
+@theme {
+  --color-primary: #f8c827;       /* الأساسي (أصفر) */
+  --color-primary-dark: #e3b414;
+  --color-secondary: #04775a;     /* الثانوي (أخضر الشعار) */
+  --color-secondary-dark: #035f48;
+  --color-logo: #8c6d31;          /* لون الشعار */
+  --color-ink: #14241c;
+  --color-paper: #f7f5ef;
+  --color-line: #e5dfcf;
+  --color-sand: #ebe5d5;
+  --font-sans: 'Cairo', sans-serif;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+/* حركة الشاحنة في رسم الهبوط (تتوقف لمن يفضّل تقليل الحركة) */
+@keyframes truck-run {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-190px); }
+}
+.truck-run { animation: truck-run 5s ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) {
+  .truck-run { animation: none; transform: translateX(-95px); }
+}
